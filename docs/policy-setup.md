@@ -9,7 +9,7 @@ No knowledge base, hosted agent or new Search service is needed.
 
 ```text
 Policy PDFs -> Blob Storage -> Search indexer + Content Understanding skill
-           -> Policy index -> Agent Framework -> Four comparisons and chat
+           -> Policy index -> Agent Framework -> Three comparisons and chat
 ```
 
 ## Prerequisites
@@ -436,6 +436,100 @@ Missing **Storage Blob Data Reader** on Storage or **Cognitive Services User**
 on Foundry for the Search identity are administrator prerequisites, not attendee
 setup tasks. Rerun preflight in the configured environment for current status;
 until apply succeeds, retain any working index and label it accurately.
+
+## Private keyless Packet 08 live run
+
+This is a live service test of one synthetic packet, not a replay of the
+bundled demo. It used lab commit
+[`a08d3f3`](https://github.com/sureshpaulraj/ignite26-LAB664/tree/a08d3f377c1b7512d87a5a8709fd88c6d47a0f7f)
+and ran from a private Linux runner using its managed identity,
+with public network access and key authentication disabled on the three data
+services. The browser UI, other packets, and optional step 10 were not
+exercised. This is a manual adaptation for a separately provisioned private
+lab, not a switch for the stock deployment.
+
+| Stage | Observed result |
+|---|---|
+| Content Understanding | Eight logical segments covered the nine-page Packet 08 PDF. Count the parent page ranges, not the number of extraction objects returned by child analyzers. |
+| Repair analyzer comparison | The baseline line items totaled USD 1,104.00. The corrected schema extracted parts and labor separately, and the new line items totaled USD 1,600.00, matching the printed subtotal. |
+| Private Search indexing | The indexer ingested 21 synthetic policy PDFs into 26 chunks. The index setup's retrieval checks passed for all ten states in the corpus. |
+| Agent Framework review | A fresh Search query returned six policy chunks. The cited outcomes were **Daily rate: Not applicable** (`DEC-CA-P08`), **Effective terms: Satisfied** (`DEC-CA-P08`), and **Repair estimate: Satisfied** (`REPAIR-CA-01`). These were review findings, not coverage or payment approval. |
+
+### Reproduce the service test
+
+1. Use an isolated lab and a Linux runner with no public IP. From the runner,
+   use `getent ahostsv4 YOUR-SERVICE-HOST` to verify that each regular Foundry,
+   Blob, and Search hostname resolves to the corresponding private endpoint.
+   Restore the [pinned Python requirements](../infra/requirements-policy-agent-framework.txt)
+   from approved sources. Use a
+   [supported dedicated Search tier](https://learn.microsoft.com/azure/search/search-indexer-howto-access-private#prerequisites).
+   LAB664's self-built indexer has a skillset but no integrated embedding
+   skill, so **S1** is the minimum. S1 has region and service creation-date
+   requirements; S3 HD and Serverless do not support these outbound links.
+2. Create the Search-managed outbound connections and approve them on the intended
+   targets: Blob (`blob`) and the Foundry resource used by the Content
+   Understanding skill (`foundry_account`). They are distinct from the runner's
+   inbound private endpoints. Confirm each exact request before approving it
+   and wait for both **Approved** and **Succeeded** on the Search side. Give the
+   Search identity **Storage Blob Data Reader** and **Cognitive Services User**
+   on the relevant targets. The runner needs scoped permissions to read resource
+   metadata, upload the policy PDFs, configure and query Search, create and run
+   CU analyzers, and invoke the chat model. Use preflight to identify missing
+   roles rather than granting broad access.
+3. Configure the [Content Understanding model defaults](https://learn.microsoft.com/azure/ai-services/content-understanding/concepts/models-deployments#option-1-set-default-deployments-at-the-resource-level)
+   using Entra authentication from the runner. Map the prebuilt completion,
+   completion-mini, and embedding aliases, along with the model names used by
+   the custom analyzers, to your existing deployments. Read back the
+   `modelDeployments` mapping with `GET /contentunderstanding/defaults?api-version=2025-11-01`.
+4. Use [steps 3 through 6](../instructions/lab.md#step-3-build-a-custom-analyzer)
+   as the analyzer authoring reference. Build the repair and statement
+   analyzers, then update the [router config](../data/samples/router-config.json)
+   to use the new analyzer IDs. The live run used `2026-06-01-preview` for
+   analyzer creation and analysis. Call `POST /contentunderstanding/analyzers/{analyzerId}:analyzeBinary`
+   with the PDF bytes and `Content-Type: application/octet-stream`. Submit
+   [`packet-08.pdf`](../data/packets/packet-08.pdf) to the router. For the
+   [step 8 comparison](../instructions/lab.md#step-8-evaluate-results-with-business-rules-validation),
+   submit the same
+   [standalone repair estimate](../data/documents/packet-08/05-estimate.pdf) with
+   the [baseline schema](../data/samples/repair-schema.json) and
+   [corrected schema](../data/samples/repair-fixed-schema.json) under separate
+   analyzer IDs. Poll each `Operation-Location` until `Succeeded`, preserving
+   its API version. Verify that `result.contents` entry `input1` has contiguous
+   segment ranges covering the input PDF. Sum `LineItems[].TotalAmount` for
+   each repair result and compare it with the printed subtotal. Inspect the
+   source regions for parts and labor. Fresh model outputs can vary; do not
+   substitute the numbers in this table for your own result.
+5. To adapt [`setup-policy-index.py`](../infra/setup-policy-index.py) for this
+   topology, supply `ManagedIdentityCredential()` to its `Http` transport and
+   run `preflight` before applying. Set
+   `parameters.configuration.executionEnvironment` to `"private"` in the
+   indexer definition and include that mode in the generation fingerprint to
+   avoid reusing a public-execution definition. The setting is an indexer
+   property, not a switch currently exposed by `deploy.ps1`. Require the
+   indexer to complete and setup to report `"status": "verified"` before using
+   the new runtime configuration.
+6. To exercise the service behind step 9 without using the Workbench cache,
+   call `run(Turn(...))` from [`policy-framework-agent.py`](../infra/policy-framework-agent.py)
+   using `mode="search"`, the [lab review prompt](rental-review-agent-question-v2.md),
+   and `configPath=".tools/policy-agent-framework.json"` from verified setup.
+   Use managed identity in the runner adapter in place of `AzureCliCredential`.
+   Set `claimAnalysis.contents` to the fresh typed document fields and
+   `claimAnalysis.textEvidence` to relevant source-labeled page text. Omit
+   unrelated ID and tax documents. Require `status="completed"`,
+   `retrievalCalls > 0`, and citations that match the retrieved policy chunks.
+   Record extraction and policy outcomes separately. Do not copy native
+   payloads, access tokens, or deployment identifiers into a public report.
+
+### Troubleshoot the private run
+
+| Symptom | Fix and verify |
+|---|---|
+| VM deployment reports `SkuNotAvailable` | Check `az vm list-skus --location YOUR-REGION --size YOUR-VM-SIZE --all` for restrictions and choose a size that also supports encryption at host. What-if checks the scope of the retry, not capacity. Confirm the VM provisions successfully after an authorized retry. |
+| VM rejects `encryptionAtHost` | With subscription-owner approval, [register `Microsoft.Compute/EncryptionAtHost`](https://learn.microsoft.com/azure/virtual-machines/linux/disks-enable-host-based-encryption-cli#prerequisites). Verify `az feature show --namespace Microsoft.Compute --name EncryptionAtHost --query properties.state -o tsv` returns `Registered` before retrying. Do not disable host encryption to get past the error. |
+| Foundry project creation returns `RequestConflict` | Wait for the concurrent account and model operations to finish. Once the original deployment is terminal, preview an incremental retry of the missing resources instead of recreating the lab. Verify the project's provisioning state is `Succeeded`. |
+| Private indexing returns 403 or links are still pending | Verify outbound link approval, the Search managed identity's scoped roles, and the indexer's `private` setting. If the runner itself cannot reach an endpoint, verify its private DNS separately. Keep public access off. Rerun preflight and require a successful indexer run and passing retrieval checks. |
+| Content Understanding returns HTTP 400 with inner code `DefaultsNotSet` | On a fresh lab resource, use the authorized identity to `PATCH /contentunderstanding/defaults?api-version=2025-11-01` with `Content-Type: application/merge-patch+json` and the `modelDeployments` mapping. Verify the corresponding `GET` returns 200 with the expected mappings. A generic 400 without `DefaultsNotSet` does not establish this cause. |
+| Results appear without a fresh service call | Bundled results don't validate the private network, identity, or model. Verify the new CU operation reached `Succeeded` and the live agent completed with `retrievalCalls > 0`. |
 
 ## Understand Standard extraction
 
