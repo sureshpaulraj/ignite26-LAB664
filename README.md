@@ -145,6 +145,12 @@ Successful deployment also prepares the claim analyzer and writes the workbench'
 verified runtime configuration, so no separate activation command is needed.
 The setup notebook also walks through managed ingestion on the existing Search service.
 
+For an example using private endpoints and managed identity, see the
+[live Packet 08 run](docs/policy-setup.md#private-keyless-packet-08-live-run).
+It includes the observed results, how to reproduce the service test, and how
+to diagnose setup failures. The browser UI and other packets were not part
+of that live test.
+
 ### 🎯 Learning outcomes
 
 By the end of this session, you will be able to:
